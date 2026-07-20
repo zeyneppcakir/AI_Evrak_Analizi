@@ -10,6 +10,7 @@ import streamlit as st
 from docx import Document
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types # fiş görselini gemini nin anlayabileceği hale çevirir
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.pdfbase import pdfmetrics
@@ -36,6 +37,9 @@ if "chat_history" not in st.session_state:
 
 if "analysis_result" not in st.session_state:
     st.session_state.analysis_result = ""
+
+if "receipt_result" not in st.session_state:
+    st.session_state.receipt_result = ""
 
 if "current_file_hash" not in st.session_state:
     st.session_state.current_file_hash = None
@@ -71,6 +75,16 @@ def extract_pdf_text(file_bytes):
         page_count = len(pdf)
 
     return extracted_text.strip(), page_count
+
+def create_receipt_image_part(file_bytes, mime_type):
+    """
+    Yüklenen fiş görselini Gemini'ye gönderilebilecek
+    görsel parçasına dönüştürür.
+    """
+    return types.Part.from_bytes(
+        data=file_bytes,
+        mime_type=mime_type
+    )
 
 
 def create_analysis_prompt(
@@ -437,6 +451,7 @@ if uploaded_file is not None:
         st.session_state.current_file_hash = file_hash
         st.session_state.chat_history = []
         st.session_state.analysis_result = ""
+        st.session_state.receipt_result = ""
 
     st.success("Dosya başarıyla yüklendi.")
 
@@ -790,9 +805,283 @@ Cevabını açık, kısa ve Türkçe olarak yaz.
                     st.session_state.chat_history = []
                     st.rerun()
 
+    elif uploaded_file.type.startswith("image/"):
+        # --------------------------------------------------
+        # FİŞ / FATURA GÖRSEL ANALİZİ
+        # --------------------------------------------------
+
+        st.subheader("🧾 Fiş / Fatura Analizi")
+
+        st.image(
+            file_bytes,
+            caption="Yüklenen fiş veya fatura",
+            use_container_width=True
+        )
+
+        image_part = create_receipt_image_part(
+            file_bytes,
+            uploaded_file.type
+        )
+
+        receipt_prompt = """
+Sen profesyonel bir fiş ve fatura analiz asistanısın.
+
+Gönderilen görseli dikkatlice incele ve yalnızca görselde
+açıkça görülen bilgilere dayanarak aşağıdaki alanları çıkar:
+
+1. İşletme adı
+2. İşletme adresi
+3. Tarih
+4. Saat
+5. Fiş veya fatura numarası
+6. Satın alınan ürünler
+7. Ürünlerin adetleri
+8. Ürünlerin birim fiyatları
+9. Ara toplam
+10. KDV bilgisi
+11. Toplam tutar
+12. Ödeme yöntemi
+13. Harcama kategorisi
+
+Bir bilgi görselde açıkça bulunmuyorsa
+"Belgede bulunamadı" yaz.
+
+Rakamları ve para tutarlarını dikkatli oku.
+Tahmin yürütme ve bilgi uydurma.
+Cevabını düzenli başlıklar ve maddeler hâlinde Türkçe yaz.
+"""
+
+        if st.button(
+            "Fişi Analiz Et",
+            key="analyze_receipt_button"
+        ):
+            try:
+                with st.spinner(
+                    "Fiş veya fatura analiz ediliyor..."
+                ):
+                    receipt_response = (
+                        client.models.generate_content(
+                            model=model,
+                            contents=[
+                                receipt_prompt,
+                                image_part
+                            ]
+                        )
+                    )
+
+                st.session_state.receipt_result = (
+                    receipt_response.text
+                )
+
+            except Exception as error:
+                st.error(
+                    "Fiş analiz edilirken hata oluştu: "
+                    f"{error}"
+                )
+
+        if st.session_state.receipt_result:
+            st.subheader("🤖 Fiş Analiz Sonucu")
+
+            with st.container(border=True):
+                st.markdown(
+                    st.session_state.receipt_result
+                )
+
+            plain_receipt_result = markdown_to_plain_text(
+                st.session_state.receipt_result
+            )
+
+            receipt_txt_content = (
+                "AI Destekli Fiş / Fatura Analizi\n\n"
+                f"Kaynak belge: {uploaded_file.name}\n\n"
+                "Analiz Sonucu\n\n"
+                f"{plain_receipt_result}"
+            )
+
+            try:
+                receipt_word_file = create_word_file(
+                    st.session_state.receipt_result,
+                    uploaded_file.name
+                )
+
+                receipt_pdf_file = create_pdf_file(
+                    st.session_state.receipt_result,
+                    uploaded_file.name
+                )
+
+                receipt_download_column_1, \
+                    receipt_download_column_2, \
+                    receipt_download_column_3 = st.columns(3)
+
+                with receipt_download_column_1:
+                    st.download_button(
+                        label="📄 TXT İndir",
+                        data=receipt_txt_content.encode("utf-8"),
+                        file_name="fis_analiz_sonucu.txt",
+                        mime="text/plain",
+                        use_container_width=True
+                    )
+
+                with receipt_download_column_2:
+                    st.download_button(
+                        label="📝 Word İndir",
+                        data=receipt_word_file,
+                        file_name="fis_analiz_sonucu.docx",
+                        mime=(
+                            "application/vnd.openxmlformats-"
+                            "officedocument.wordprocessingml."
+                            "document"
+                        ),
+                        use_container_width=True
+                    )
+
+                with receipt_download_column_3:
+                    st.download_button(
+                        label="📕 PDF İndir",
+                        data=receipt_pdf_file,
+                        file_name="fis_analiz_sonucu.pdf",
+                        mime="application/pdf",
+                        use_container_width=True
+                    )
+
+            except Exception as error:
+                st.warning(
+                    "Fiş analizinin indirme dosyaları "
+                    f"hazırlanamadı: {error}"
+                )
+
+        # --------------------------------------------------
+        # FİŞ / FATURA İLE SOHBET
+        # --------------------------------------------------
+
+        st.divider()
+        st.subheader("💬 Fiş / Fatura ile Sohbet")
+
+        for message in st.session_state.chat_history:
+            with st.chat_message(
+                message["role"]
+            ):
+                st.markdown(
+                    message["content"]
+                )
+
+        receipt_question = st.chat_input(
+            "Fiş veya fatura hakkında bir soru sorun..."
+        )
+
+        if receipt_question:
+            st.session_state.chat_history.append(
+                {
+                    "role": "user",
+                    "content": receipt_question
+                }
+            )
+
+            with st.chat_message("user"):
+                st.markdown(receipt_question)
+
+            receipt_chat_prompt = f"""
+Sen profesyonel bir fiş ve fatura analiz asistanısın.
+
+Yalnızca gönderilen fiş veya fatura görselinde açıkça
+görülen bilgilere dayanarak kullanıcının sorusunu cevapla.
+
+Görselde bulunmayan bir bilgi sorulursa, bu bilginin
+fiş veya faturada bulunmadığını açıkça belirt.
+
+Rakamları, ürün adlarını, tarihleri ve para tutarlarını
+dikkatli incele. Tahmin yürütme ve bilgi uydurma.
+
+Kullanıcının sorusu:
+
+{receipt_question}
+
+Cevabını açık, kısa ve Türkçe olarak yaz.
+"""
+
+            try:
+                with st.chat_message("assistant"):
+                    with st.spinner(
+                        "Cevap hazırlanıyor..."
+                    ):
+                        receipt_chat_response = (
+                            client.models.generate_content(
+                                model=model,
+                                contents=[
+                                    receipt_chat_prompt,
+                                    image_part
+                                ]
+                            )
+                        )
+
+                    receipt_assistant_answer = (
+                        receipt_chat_response.text
+                    )
+
+                    st.markdown(receipt_assistant_answer)
+
+                st.session_state.chat_history.append(
+                    {
+                        "role": "assistant",
+                        "content": receipt_assistant_answer
+                    }
+                )
+
+            except Exception as error:
+                st.error(
+                    "Fiş hakkındaki soru cevaplanırken "
+                    f"hata oluştu: {error}"
+                )
+
+        # --------------------------------------------------
+        # FİŞ SOHBET GEÇMİŞİ İŞLEMLERİ
+        # --------------------------------------------------
+
+        if st.session_state.chat_history:
+            st.subheader("Sohbet Geçmişi İşlemleri")
+
+            receipt_chat_txt = create_chat_txt(
+                st.session_state.chat_history
+            )
+
+            receipt_chat_json = json.dumps(
+                st.session_state.chat_history,
+                ensure_ascii=False,
+                indent=4
+            )
+
+            receipt_chat_column_1, \
+                receipt_chat_column_2, \
+                receipt_chat_column_3 = st.columns(3)
+
+            with receipt_chat_column_1:
+                st.download_button(
+                    label="💬 Sohbeti TXT İndir",
+                    data=receipt_chat_txt.encode("utf-8"),
+                    file_name="fis_sohbet_gecmisi.txt",
+                    mime="text/plain",
+                    use_container_width=True
+                )
+
+            with receipt_chat_column_2:
+                st.download_button(
+                    label="📦 Sohbeti JSON İndir",
+                    data=receipt_chat_json.encode("utf-8"),
+                    file_name="fis_sohbet_gecmisi.json",
+                    mime="application/json",
+                    use_container_width=True
+                )
+
+            with receipt_chat_column_3:
+                if st.button(
+                    "🗑️ Sohbeti Temizle",
+                    key="clear_receipt_chat_button",
+                    use_container_width=True
+                ):
+                    st.session_state.chat_history = []
+                    st.rerun()
+
     else:
-        st.info(
-            "Şimdilik yalnızca PDF analizi aktif. "
-            "Görsel desteğini sonraki aşamada "
-            "ekleyeceğiz."
+        st.warning(
+            "Desteklenmeyen bir dosya türü yüklendi."
         )
