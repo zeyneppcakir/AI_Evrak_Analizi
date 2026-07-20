@@ -1,41 +1,798 @@
-import streamlit as st
+import hashlib
+import json
+import os
+import re
+from io import BytesIO
+from pathlib import Path
+
 import fitz
+import streamlit as st
+from docx import Document
+from dotenv import load_dotenv
+from google import genai
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+
+
+# --------------------------------------------------
+# AYARLAR
+# --------------------------------------------------
+
+load_dotenv()
+
+api_key = os.getenv("GEMINI_API_KEY")
+model = "gemini-2.5-flash"
+
+
+# --------------------------------------------------
+# SESSION STATE
+# --------------------------------------------------
+
+if "chat_history" not in st.session_state:
+    st.session_state.chat_history = []
+
+if "analysis_result" not in st.session_state:
+    st.session_state.analysis_result = ""
+
+if "current_file_hash" not in st.session_state:
+    st.session_state.current_file_hash = None
+
+
+# --------------------------------------------------
+# YARDIMCI FONKSİYONLAR
+# --------------------------------------------------
+
+def extract_pdf_text(file_bytes):
+    """
+    PDF dosyasındaki metni çıkarır.
+
+    Geriye:
+    - PDF metni
+    - Sayfa sayısı
+    döndürür.
+    """
+    extracted_text = ""
+
+    with fitz.open(
+        stream=file_bytes,
+        filetype="pdf"
+    ) as pdf:
+        for page_number, page in enumerate(pdf, start=1):
+            page_text = page.get_text()
+
+            extracted_text += (
+                f"\n\n--- Sayfa {page_number} ---\n\n"
+                f"{page_text}"
+            )
+
+        page_count = len(pdf)
+
+    return extracted_text.strip(), page_count
+
+
+def create_analysis_prompt(
+    analysis_type,
+    text,
+    custom_prompt=""
+):
+    """
+    Kullanıcının seçtiği analiz türüne göre
+    Gemini'ye gönderilecek promptu oluşturur.
+    """
+
+    if analysis_type == "Genel Analiz":
+        return f"""
+Sen profesyonel bir belge analiz asistanısın.
+
+Aşağıdaki belgeyi şu başlıklara göre analiz et:
+
+1. Belgenin konusu ve amacı
+2. Kısa özet
+3. Önemli maddeler
+4. Eksik veya belirsiz bilgiler
+5. Dikkat edilmesi gereken noktalar
+6. Genel değerlendirme
+
+Belgede bulunmayan bilgileri uydurma.
+Cevabını açık, düzenli ve Türkçe olarak yaz.
+
+Belge metni:
+
+{text}
+"""
+
+    if analysis_type == "Kısa Özet":
+        return f"""
+Aşağıdaki belgeyi dikkatlice incele.
+
+Belgenin temel konusunu ve en önemli bilgilerini içeren,
+açık ve kısa bir Türkçe özet hazırla.
+
+Belgede bulunmayan bilgileri uydurma.
+
+Belge metni:
+
+{text}
+"""
+
+    if analysis_type == "Önemli Maddeler":
+        return f"""
+Aşağıdaki belgeyi incele.
+
+Belgedeki önemli bilgileri, kişileri, tarihleri,
+kararları ve dikkat edilmesi gereken noktaları
+düzenli maddeler hâlinde listele.
+
+Belgede bulunmayan bilgileri uydurma.
+Cevabını Türkçe olarak yaz.
+
+Belge metni:
+
+{text}
+"""
+
+    if analysis_type == "Risk Analizi":
+        return f"""
+Aşağıdaki belgeyi dikkatlice incele.
+
+Belgede bulunan:
+
+- Riskleri
+- Eksik bilgileri
+- Belirsiz ifadeleri
+- Tutarsızlıkları
+- Dikkat edilmesi gereken noktaları
+
+ayrı başlıklar altında açıkla.
+
+Kesin olmayan konularda varsayım yapma.
+Belgede bulunmayan bilgileri uydurma.
+Cevabını Türkçe olarak yaz.
+
+Belge metni:
+
+{text}
+"""
+
+    return f"""
+Sen profesyonel bir belge analiz asistanısın.
+
+Kullanıcının aşağıdaki talimatını yalnızca belge metnine
+dayanarak cevapla.
+
+Belgede bulunmayan bir bilgi sorulursa,
+bu bilginin belgede bulunmadığını açıkça belirt.
+Tahmin yürütme ve bilgi uydurma.
+
+Kullanıcının talimatı:
+
+{custom_prompt}
+
+Belge metni:
+
+{text}
+
+Cevabını açık, düzenli ve Türkçe olarak yaz.
+"""
+
+
+def markdown_to_plain_text(markdown_text):
+    """
+    Gemini cevabındaki temel Markdown işaretlerini
+    indirilecek belgeler için temizler.
+    """
+    plain_text = re.sub(
+        r"#{1,6}\s*",
+        "",
+        markdown_text
+    )
+
+    plain_text = plain_text.replace("**", "")
+    plain_text = plain_text.replace("__", "")
+    plain_text = plain_text.replace("`", "")
+
+    return plain_text.strip()
+
+
+def create_word_file(content, source_file_name):
+    """
+    Analiz sonucunu Word dosyasına dönüştürür.
+    """
+    document = Document()
+
+    document.add_heading(
+        "AI Destekli Evrak Analizi",
+        level=1
+    )
+
+    document.add_paragraph(
+        f"Kaynak belge: {source_file_name}"
+    )
+
+    document.add_heading(
+        "AI Analiz Sonucu",
+        level=2
+    )
+
+    plain_text = markdown_to_plain_text(content)
+
+    for paragraph in plain_text.split("\n"):
+        if paragraph.strip():
+            document.add_paragraph(paragraph)
+
+    word_buffer = BytesIO()
+    document.save(word_buffer)
+    word_buffer.seek(0)
+
+    return word_buffer.getvalue()
+
+
+def register_pdf_font():
+    """
+    Türkçe karakterleri desteklemek için uygun yazı tipini bulur.
+    Windows sistemlerde Arial kullanılmaya çalışılır.
+    """
+
+    possible_font_paths = [
+        Path("C:/Windows/Fonts/arial.ttf"),
+        Path("C:/Windows/Fonts/calibri.ttf"),
+        Path(
+            "/usr/share/fonts/truetype/dejavu/"
+            "DejaVuSans.ttf"
+        )
+    ]
+
+    for font_path in possible_font_paths:
+        if font_path.exists():
+            pdfmetrics.registerFont(
+                TTFont(
+                    "ApplicationFont",
+                    str(font_path)
+                )
+            )
+
+            return "ApplicationFont"
+
+    return "Helvetica"
+
+
+def create_pdf_file(content, source_file_name):
+    """
+    Analiz sonucunu PDF dosyasına dönüştürür.
+    """
+    pdf_buffer = BytesIO()
+
+    document = SimpleDocTemplate(
+        pdf_buffer,
+        pagesize=A4,
+        rightMargin=50,
+        leftMargin=50,
+        topMargin=50,
+        bottomMargin=50
+    )
+
+    styles = getSampleStyleSheet()
+    font_name = register_pdf_font()
+
+    styles["Title"].fontName = font_name
+    styles["Heading2"].fontName = font_name
+    styles["BodyText"].fontName = font_name
+
+    story = []
+
+    story.append(
+        Paragraph(
+            "AI Destekli Evrak Analizi",
+            styles["Title"]
+        )
+    )
+
+    story.append(Spacer(1, 16))
+
+    story.append(
+        Paragraph(
+            f"Kaynak belge: {source_file_name}",
+            styles["BodyText"]
+        )
+    )
+
+    story.append(Spacer(1, 16))
+
+    story.append(
+        Paragraph(
+            "AI Analiz Sonucu",
+            styles["Heading2"]
+        )
+    )
+
+    story.append(Spacer(1, 10))
+
+    plain_text = markdown_to_plain_text(content)
+
+    for paragraph in plain_text.split("\n"):
+        if paragraph.strip():
+            safe_paragraph = (
+                paragraph
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+            )
+
+            story.append(
+                Paragraph(
+                    safe_paragraph,
+                    styles["BodyText"]
+                )
+            )
+
+            story.append(Spacer(1, 7))
+
+    document.build(story)
+
+    pdf_buffer.seek(0)
+
+    return pdf_buffer.getvalue()
+
+
+def create_chat_txt(chat_history):
+    """
+    Sohbet geçmişini düz metne dönüştürür.
+    """
+    lines = []
+
+    for message in chat_history:
+        if message["role"] == "user":
+            speaker = "Kullanıcı"
+        else:
+            speaker = "AI Asistan"
+
+        lines.append(
+            f"{speaker}:\n{message['content']}\n"
+        )
+
+    return "\n".join(lines)
+
+
+# --------------------------------------------------
+# SAYFA BAŞLIĞI
+# --------------------------------------------------
 
 st.title("AI Destekli Evrak Analizi")
 st.write("Hoş geldiniz")
+
+
+# --------------------------------------------------
+# API KONTROLÜ
+# --------------------------------------------------
+
+if not api_key:
+    st.error(
+        "API anahtarı bulunamadı. "
+        ".env dosyasını kontrol edin."
+    )
+
+    st.stop()
+
+
+client = genai.Client(api_key=api_key)
+
+st.success("API anahtarı başarıyla okundu.")
+
+
+# --------------------------------------------------
+# GEMINI BAĞLANTI TESTİ
+# --------------------------------------------------
+
+if st.button(
+    "Gemini Bağlantısını Test Et",
+    key="test_gemini_button"
+):
+    try:
+        with st.spinner(
+            "Gemini bağlantısı test ediliyor..."
+        ):
+            test_response = (
+                client.models.generate_content(
+                    model=model,
+                    contents=(
+                        "Sadece şu cümleyi yaz: "
+                        "Gemini bağlantısı başarılı."
+                    )
+                )
+            )
+
+        st.success(test_response.text)
+
+    except Exception as error:
+        st.error(
+            f"Gemini bağlantı hatası: {error}"
+        )
+
+
+# --------------------------------------------------
+# DOSYA YÜKLEME
+# --------------------------------------------------
 
 uploaded_file = st.file_uploader(
     "Analiz etmek istediğiniz evrakı yükleyin",
     type=["pdf", "png", "jpg", "jpeg"]
 )
 
+
 if uploaded_file is not None:
+    file_bytes = uploaded_file.getvalue()
+
+    file_hash = hashlib.sha256(
+        file_bytes
+    ).hexdigest()
+
+    # Yeni bir belge yüklendiğinde eski sonuçları temizler.
+    if (
+        st.session_state.current_file_hash
+        != file_hash
+    ):
+        st.session_state.current_file_hash = file_hash
+        st.session_state.chat_history = []
+        st.session_state.analysis_result = ""
+
     st.success("Dosya başarıyla yüklendi.")
-    st.write("Dosya adı:", uploaded_file.name)
-    st.write("Dosya türü:", uploaded_file.type)
-    st.write("Dosya boyutu:", uploaded_file.size, "byte")
+
+    st.write(
+        "Dosya adı:",
+        uploaded_file.name
+    )
+
+    st.write(
+        "Dosya türü:",
+        uploaded_file.type
+    )
+
+    st.write(
+        "Dosya boyutu:",
+        uploaded_file.size,
+        "byte"
+    )
+
+    # --------------------------------------------------
+    # PDF İŞLEMLERİ
+    # --------------------------------------------------
 
     if uploaded_file.type == "application/pdf":
-     with fitz.open(
-        stream=uploaded_file.read(),
-        filetype="pdf"
-    ) as pdf:
-        text = ""
+        try:
+            text, page_count = extract_pdf_text(
+                file_bytes
+            )
 
-        for page in pdf:
-            text += page.get_text()
+        except Exception as error:
+            st.error(
+                f"PDF okunurken hata oluştu: {error}"
+            )
 
-        page_count = len(pdf)
+            st.stop()
 
-    character_count = len(text)
+        character_count = len(text)
 
-    st.subheader("Belge Bilgileri")
-    st.write("Sayfa sayısı:", page_count)
-    st.write("Toplam karakter sayısı:", character_count)
+        st.subheader("Belge Bilgileri")
 
-    st.subheader("Metin Önizlemesi")
-    st.text_area(
-        "PDF'den çıkarılan ilk 500 karakter",
-        text[:500],
-        height=250
-    )
+        st.write(
+            "Sayfa sayısı:",
+            page_count
+        )
+
+        st.write(
+            "Toplam karakter sayısı:",
+            character_count
+        )
+
+        # Metin bulunamazsa PDF taranmış olabilir.
+        if not text.strip():
+            st.warning(
+                "Bu PDF dosyasından metin çıkarılamadı. "
+                "Belge taranmış bir görüntü olabilir. "
+                "OCR desteğini sonraki aşamada ekleyeceğiz."
+            )
+
+            st.stop()
+
+        st.subheader("Metin Önizlemesi")
+
+        st.text_area(
+            "PDF'den çıkarılan ilk 500 karakter",
+            text[:500],
+            height=250,
+            disabled=True
+        )
+
+        # --------------------------------------------------
+        # ANALİZ TÜRÜ
+        # --------------------------------------------------
+
+        analysis_type = st.selectbox(
+            "Analiz türünü seçin",
+            [
+                "Genel Analiz",
+                "Kısa Özet",
+                "Önemli Maddeler",
+                "Risk Analizi",
+                "Kendi Promptumu Yaz"
+            ]
+        )
+
+        custom_prompt = ""
+
+        if analysis_type == "Kendi Promptumu Yaz":
+            custom_prompt = st.text_area(
+                "Belge hakkında ne sormak istiyorsunuz?",
+                placeholder=(
+                    "Örneğin: Bu belgedeki eksik "
+                    "bilgileri listele."
+                )
+            )
+
+        # --------------------------------------------------
+        # AI ANALİZİ
+        # --------------------------------------------------
+
+        if st.button(
+            "AI ile Analiz Et",
+            key="analyze_document_button"
+        ):
+            if (
+                analysis_type
+                == "Kendi Promptumu Yaz"
+                and not custom_prompt.strip()
+            ):
+                st.warning(
+                    "Lütfen belge hakkında bir "
+                    "soru veya talimat yazın."
+                )
+
+            else:
+                prompt = create_analysis_prompt(
+                    analysis_type=analysis_type,
+                    text=text,
+                    custom_prompt=custom_prompt
+                )
+
+                try:
+                    with st.spinner(
+                        "Belge analiz ediliyor, "
+                        "lütfen bekleyiniz..."
+                    ):
+                        response = (
+                            client.models.generate_content(
+                                model=model,
+                                contents=prompt
+                            )
+                        )
+
+                    st.session_state.analysis_result = (
+                        response.text
+                    )
+
+                except Exception as error:
+                    st.error(
+                        f"Belge analiz edilirken "
+                        f"hata oluştu: {error}"
+                    )
+
+        # --------------------------------------------------
+        # ANALİZ SONUCU VE İNDİRME
+        # --------------------------------------------------
+
+        if st.session_state.analysis_result:
+            st.subheader("🤖 AI Analiz Sonucu")
+
+            with st.container(border=True):
+                st.markdown(
+                    st.session_state.analysis_result
+                )
+
+            plain_analysis = markdown_to_plain_text(
+                st.session_state.analysis_result
+            )
+
+            txt_content = (
+                "AI Destekli Evrak Analizi\n\n"
+                f"Kaynak belge: {uploaded_file.name}\n\n"
+                "AI Analiz Sonucu\n\n"
+                f"{plain_analysis}"
+            )
+
+            try:
+                word_file = create_word_file(
+                    st.session_state.analysis_result,
+                    uploaded_file.name
+                )
+
+                pdf_file = create_pdf_file(
+                    st.session_state.analysis_result,
+                    uploaded_file.name
+                )
+
+                download_column_1, \
+                    download_column_2, \
+                    download_column_3 = st.columns(3)
+
+                with download_column_1:
+                    st.download_button(
+                        label="📄 TXT İndir",
+                        data=txt_content.encode("utf-8"),
+                        file_name=(
+                            "ai_analiz_sonucu.txt"
+                        ),
+                        mime="text/plain",
+                        use_container_width=True
+                    )
+
+                with download_column_2:
+                    st.download_button(
+                        label="📝 Word İndir",
+                        data=word_file,
+                        file_name=(
+                            "ai_analiz_sonucu.docx"
+                        ),
+                        mime=(
+                            "application/vnd.openxmlformats-"
+                            "officedocument.wordprocessingml."
+                            "document"
+                        ),
+                        use_container_width=True
+                    )
+
+                with download_column_3:
+                    st.download_button(
+                        label="📕 PDF İndir",
+                        data=pdf_file,
+                        file_name=(
+                            "ai_analiz_sonucu.pdf"
+                        ),
+                        mime="application/pdf",
+                        use_container_width=True
+                    )
+
+            except Exception as error:
+                st.warning(
+                    "İndirme dosyaları "
+                    f"hazırlanamadı: {error}"
+                )
+
+        # --------------------------------------------------
+        # BELGEYLE SOHBET
+        # --------------------------------------------------
+
+        st.divider()
+        st.subheader("💬 Belge ile Sohbet")
+
+        for message in st.session_state.chat_history:
+            with st.chat_message(
+                message["role"]
+            ):
+                st.markdown(
+                    message["content"]
+                )
+
+        user_question = st.chat_input(
+            "Belge hakkında yeni bir soru sorun..."
+        )
+
+        if user_question:
+            st.session_state.chat_history.append(
+                {
+                    "role": "user",
+                    "content": user_question
+                }
+            )
+
+            with st.chat_message("user"):
+                st.markdown(user_question)
+
+            chat_prompt = f"""
+Sen profesyonel bir belge analiz asistanısın.
+
+Yalnızca aşağıdaki belge metnine dayanarak
+kullanıcının sorusunu cevapla.
+
+Belgede bulunmayan bir bilgi sorulursa,
+bu bilginin belgede yer almadığını açıkça belirt.
+
+Tahmin yürütme ve bilgi uydurma.
+
+Belge metni:
+
+{text}
+
+Kullanıcının sorusu:
+
+{user_question}
+
+Cevabını açık, kısa ve Türkçe olarak yaz.
+"""
+
+            try:
+                with st.chat_message("assistant"):
+                    with st.spinner(
+                        "Cevap hazırlanıyor..."
+                    ):
+                        chat_response = (
+                            client.models.generate_content(
+                                model=model,
+                                contents=chat_prompt
+                            )
+                        )
+
+                    assistant_answer = (
+                        chat_response.text
+                    )
+
+                    st.markdown(assistant_answer)
+
+                st.session_state.chat_history.append(
+                    {
+                        "role": "assistant",
+                        "content": assistant_answer
+                    }
+                )
+
+            except Exception as error:
+                st.error(
+                    "Soru cevaplanırken "
+                    f"hata oluştu: {error}"
+                )
+
+        # --------------------------------------------------
+        # SOHBET GEÇMİŞİ İŞLEMLERİ
+        # --------------------------------------------------
+
+        if st.session_state.chat_history:
+            st.subheader("Sohbet Geçmişi İşlemleri")
+
+            chat_txt = create_chat_txt(
+                st.session_state.chat_history
+            )
+
+            chat_json = json.dumps(
+                st.session_state.chat_history,
+                ensure_ascii=False,
+                indent=4
+            )
+
+            chat_column_1, \
+                chat_column_2, \
+                chat_column_3 = st.columns(3)
+
+            with chat_column_1:
+                st.download_button(
+                    label="💬 Sohbeti TXT İndir",
+                    data=chat_txt.encode("utf-8"),
+                    file_name="sohbet_gecmisi.txt",
+                    mime="text/plain",
+                    use_container_width=True
+                )
+
+            with chat_column_2:
+                st.download_button(
+                    label="📦 Sohbeti JSON İndir",
+                    data=chat_json.encode("utf-8"),
+                    file_name="sohbet_gecmisi.json",
+                    mime="application/json",
+                    use_container_width=True
+                )
+
+            with chat_column_3:
+                if st.button(
+                    "🗑️ Sohbeti Temizle",
+                    use_container_width=True
+                ):
+                    st.session_state.chat_history = []
+                    st.rerun()
+
+    else:
+        st.info(
+            "Şimdilik yalnızca PDF analizi aktif. "
+            "Görsel desteğini sonraki aşamada "
+            "ekleyeceğiz."
+        )
