@@ -16,7 +16,54 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+from database import (
+    create_tables,
+    save_document_analysis,
+    save_receipt_analysis
+)
 
+st.set_page_config(
+    page_title="DocAI",
+    page_icon="📄",
+    layout="wide",
+    initial_sidebar_state="collapsed"
+)
+create_tables()
+
+
+st.markdown(
+    """
+    <style>
+        .block-container {
+            max-width: 1180px;
+            padding-top: 2rem;
+            padding-bottom: 4rem;
+        }
+
+        div[data-testid="stVerticalBlockBorderWrapper"] {
+            border-radius: 18px;
+        }
+
+        div.stButton > button,
+        div.stDownloadButton > button {
+            border-radius: 10px;
+            min-height: 2.75rem;
+            font-weight: 600;
+        }
+
+        div[data-testid="stFileUploader"] {
+            padding: 0.8rem;
+            border-radius: 16px;
+        }
+
+        div[data-testid="stAlert"],
+        div[data-testid="stExpander"] {
+            border-radius: 12px;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True
+)
 
 # --------------------------------------------------
 # AYARLAR
@@ -218,7 +265,7 @@ def create_word_file(content, source_file_name):
     document = Document()
 
     document.add_heading(
-        "AI Destekli Evrak Analizi",
+        "DocAI Belge Analizi",
         level=1
     )
 
@@ -299,7 +346,7 @@ def create_pdf_file(content, source_file_name):
 
     story.append(
         Paragraph(
-            "AI Destekli Evrak Analizi",
+            "DocAI Belge Analizi",
             styles["Title"]
         )
     )
@@ -371,11 +418,64 @@ def create_chat_txt(chat_history):
 
 
 # --------------------------------------------------
-# SAYFA BAŞLIĞI
+# MODERN GİRİŞ ALANI
 # --------------------------------------------------
 
-st.title("AI Destekli Evrak Analizi")
-st.write("Hoş geldiniz")
+with st.container(border=True):
+    title_column, info_column = st.columns(
+        [2.3, 1],
+        vertical_alignment="center"
+    )
+
+    with title_column:
+        st.caption("✨ YAPAY ZEKÂ DESTEKLİ BELGE ANALİZİ")
+        st.title("DocAI")
+        st.markdown(
+            """
+            PDF belgelerini, fişleri ve faturaları analiz edin;
+            önemli bilgileri öne çıkarın ve yüklediğiniz içerik
+            hakkında doğal dilde sorular sorun.
+            """
+        )
+
+    with info_column:
+        st.metric(
+            label="Desteklenen dosya türleri",
+            value="4",
+            delta="PDF • PNG • JPG • JPEG"
+        )
+
+st.write("")
+
+feature_column_1,     feature_column_2,     feature_column_3,     feature_column_4 = st.columns(4)
+
+with feature_column_1:
+    with st.container(border=True):
+        st.markdown("### 📄 PDF Analizi")
+        st.caption(
+            "Özet, önemli maddeler, riskler ve özel analizler."
+        )
+
+with feature_column_2:
+    with st.container(border=True):
+        st.markdown("### 🧾 Fiş / Fatura")
+        st.caption(
+            "İşletme, tarih, ürün, KDV ve toplam tutar çıkarımı."
+        )
+
+with feature_column_3:
+    with st.container(border=True):
+        st.markdown("### 💬 AI Sohbet")
+        st.caption(
+            "Belgeniz veya fişiniz hakkında anlık soru-cevap."
+        )
+
+with feature_column_4:
+    with st.container(border=True):
+        st.markdown("### 📥 Dışa Aktarma")
+        st.caption(
+            "Analizleri TXT, Word ve PDF olarak kaydedin."
+        )
 
 
 # --------------------------------------------------
@@ -393,46 +493,57 @@ if not api_key:
 
 client = genai.Client(api_key=api_key)
 
-st.success("API anahtarı başarıyla okundu.")
-
 
 # --------------------------------------------------
 # GEMINI BAĞLANTI TESTİ
 # --------------------------------------------------
 
-if st.button(
-    "Gemini Bağlantısını Test Et",
-    key="test_gemini_button"
-):
-    try:
-        with st.spinner(
-            "Gemini bağlantısı test ediliyor..."
-        ):
-            test_response = (
-                client.models.generate_content(
-                    model=model,
-                    contents=(
-                        "Sadece şu cümleyi yaz: "
-                        "Gemini bağlantısı başarılı."
+with st.expander("⚙️ Bağlantı ve sistem durumu"):
+    st.success("Gemini API anahtarı başarıyla okundu.")
+
+    if st.button(
+        "Gemini Bağlantısını Test Et",
+        key="test_gemini_button"
+    ):
+        try:
+            with st.spinner(
+                "Gemini bağlantısı test ediliyor..."
+            ):
+                test_response = (
+                    client.models.generate_content(
+                        model=model,
+                        contents=(
+                            "Sadece şu cümleyi yaz: "
+                            "Gemini bağlantısı başarılı."
+                        )
                     )
                 )
+
+            st.success(test_response.text)
+
+        except Exception as error:
+            st.error(
+                f"Gemini bağlantı hatası: {error}"
             )
-
-        st.success(test_response.text)
-
-    except Exception as error:
-        st.error(
-            f"Gemini bağlantı hatası: {error}"
-        )
 
 
 # --------------------------------------------------
 # DOSYA YÜKLEME
 # --------------------------------------------------
 
+st.divider()
+st.subheader("Analiz alanı")
+st.caption(
+    "PDF belgesi veya fiş/fatura görseli yükleyerek başlayın."
+)
+
 uploaded_file = st.file_uploader(
-    "Analiz etmek istediğiniz evrakı yükleyin",
-    type=["pdf", "png", "jpg", "jpeg"]
+    "Analiz etmek istediğiniz dosyayı yükleyin",
+    type=["pdf", "png", "jpg", "jpeg"],
+    help=(
+        "Desteklenen dosya türleri: "
+        "PDF, PNG, JPG ve JPEG."
+    )
 )
 
 
@@ -600,11 +711,39 @@ if uploaded_file is not None:
 
         if st.session_state.analysis_result:
             st.subheader("🤖 AI Analiz Sonucu")
+            
 
             with st.container(border=True):
                 st.markdown(
                     st.session_state.analysis_result
                 )
+
+            if st.button(
+                "💾 Analizi Veritabanına Kaydet",
+                key="save_document_analysis_button",
+                use_container_width=True
+            ):
+                try:
+                    saved_record_id = save_document_analysis(
+                        file_name=uploaded_file.name,
+                        file_type=uploaded_file.type,
+                        analysis_type=analysis_type,
+                        analysis_result=(
+                            st.session_state.analysis_result
+                        )
+                    )
+
+                    st.success(
+                        "Belge analizi veritabanına "
+                        f"kaydedildi. Kayıt numarası: "
+                        f"{saved_record_id}"
+                    )
+
+                except Exception as error:
+                    st.error(
+                        "Analiz veritabanına "
+                        f"kaydedilirken hata oluştu: {error}"
+                    )
 
             plain_analysis = markdown_to_plain_text(
                 st.session_state.analysis_result
@@ -887,12 +1026,38 @@ Cevabını düzenli başlıklar ve maddeler hâlinde Türkçe yaz.
                     st.session_state.receipt_result
                 )
 
+            if st.button(
+                "💾 Fiş Analizini Veritabanına Kaydet",
+                key="save_receipt_analysis_button",
+                use_container_width=True
+            ):
+                try:
+                    saved_record_id = save_receipt_analysis(
+                        file_name=uploaded_file.name,
+                        file_type=uploaded_file.type,
+                        analysis_result=(
+                            st.session_state.receipt_result
+                        )
+                    )
+
+                    st.success(
+                        "Fiş veya fatura analizi "
+                        "veritabanına kaydedildi. "
+                        f"Kayıt numarası: {saved_record_id}"
+                    )
+
+                except Exception as error:
+                    st.error(
+                        "Fiş analizi veritabanına "
+                        f"kaydedilirken hata oluştu: {error}"
+                    )
+
             plain_receipt_result = markdown_to_plain_text(
                 st.session_state.receipt_result
             )
 
             receipt_txt_content = (
-                "AI Destekli Fiş / Fatura Analizi\n\n"
+                "DocAI Fiş / Fatura Analizi\n\n"
                 f"Kaynak belge: {uploaded_file.name}\n\n"
                 "Analiz Sonucu\n\n"
                 f"{plain_receipt_result}"
