@@ -18,6 +18,10 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from database import (
     create_tables,
+    delete_document_analysis,
+    delete_receipt_analysis,
+    get_document_analyses,
+    get_receipt_analyses,
     save_document_analysis,
     save_receipt_analysis
 )
@@ -1250,3 +1254,237 @@ Cevabını açık, kısa ve Türkçe olarak yaz.
         st.warning(
             "Desteklenmeyen bir dosya türü yüklendi."
         )
+
+# --------------------------------------------------
+# GEÇMİŞ ANALİZLER
+# --------------------------------------------------
+
+st.divider()
+st.subheader("📜 Geçmiş Analizler")
+st.caption(
+    "Daha önce veritabanına kaydedilen belge, fiş ve "
+    "fatura analizlerini görüntüleyin."
+)
+
+if st.button(
+    "🔄 Geçmişi Yenile",
+    key="refresh_analysis_history_button"
+):
+    st.rerun()
+
+try:
+    document_history = get_document_analyses()
+    receipt_history = get_receipt_analyses()
+
+except Exception as error:
+    st.error(
+        "Geçmiş analizler veritabanından okunurken "
+        f"hata oluştu: {error}"
+    )
+
+else:
+    document_tab, receipt_tab = st.tabs(
+        [
+            f"📄 Belge Analizleri ({len(document_history)})",
+            f"🧾 Fiş / Fatura Analizleri ({len(receipt_history)})"
+        ]
+    )
+
+    with document_tab:
+        document_search = st.text_input(
+            "Belge analizlerinde ara",
+            placeholder="Dosya adı veya analiz türü yazın...",
+            key="document_history_search"
+        )
+
+        filtered_document_history = document_history
+
+        if document_search.strip():
+            search_value = document_search.strip().casefold()
+
+            filtered_document_history = [
+                record
+                for record in document_history
+                if (
+                    search_value in record["file_name"].casefold()
+                    or search_value in record["analysis_type"].casefold()
+                )
+            ]
+
+        if not document_history:
+            st.info(
+                "Henüz kaydedilmiş bir belge analizi bulunmuyor."
+            )
+
+        elif not filtered_document_history:
+            st.info(
+                "Arama kriterine uygun belge analizi bulunamadı."
+            )
+
+        else:
+            for record in filtered_document_history:
+                expander_title = (
+                    f"#{record['id']} • {record['file_name']} • "
+                    f"{record['analysis_type']}"
+                )
+
+                with st.expander(expander_title):
+                    info_column_1, info_column_2 = st.columns(2)
+
+                    with info_column_1:
+                        st.write(
+                            "**Dosya türü:**",
+                            record["file_type"]
+                        )
+
+                        st.write(
+                            "**Analiz türü:**",
+                            record["analysis_type"]
+                        )
+
+                    with info_column_2:
+                        st.write(
+                            "**Kayıt numarası:**",
+                            record["id"]
+                        )
+
+                        st.write(
+                            "**Kayıt tarihi:**",
+                            record["created_at"]
+                        )
+
+                    st.markdown("#### Analiz sonucu")
+                    st.markdown(record["analysis_result"])
+
+                    st.divider()
+
+                    confirm_document_delete = st.checkbox(
+                        "Bu kaydı silmek istediğimi onaylıyorum.",
+                        key=f"confirm_document_delete_{record['id']}"
+                    )
+
+                    if st.button(
+                        "🗑️ Bu belge analizini sil",
+                        key=f"delete_document_analysis_{record['id']}",
+                        type="secondary",
+                        disabled=not confirm_document_delete,
+                        use_container_width=True
+                    ):
+                        try:
+                            deleted = delete_document_analysis(
+                                record["id"]
+                            )
+
+                            if deleted:
+                                st.success(
+                                    "Belge analizi veritabanından silindi."
+                                )
+                                st.rerun()
+
+                            else:
+                                st.warning(
+                                    "Silinecek belge analizi bulunamadı."
+                                )
+
+                        except Exception as error:
+                            st.error(
+                                "Belge analizi silinirken "
+                                f"hata oluştu: {error}"
+                            )
+
+    with receipt_tab:
+        receipt_search = st.text_input(
+            "Fiş ve fatura analizlerinde ara",
+            placeholder="Dosya adı yazın...",
+            key="receipt_history_search"
+        )
+
+        filtered_receipt_history = receipt_history
+
+        if receipt_search.strip():
+            search_value = receipt_search.strip().casefold()
+
+            filtered_receipt_history = [
+                record
+                for record in receipt_history
+                if search_value in record["file_name"].casefold()
+            ]
+
+        if not receipt_history:
+            st.info(
+                "Henüz kaydedilmiş bir fiş veya "
+                "fatura analizi bulunmuyor."
+            )
+
+        elif not filtered_receipt_history:
+            st.info(
+                "Arama kriterine uygun fiş veya fatura "
+                "analizi bulunamadı."
+            )
+
+        else:
+            for record in filtered_receipt_history:
+                expander_title = (
+                    f"#{record['id']} • {record['file_name']}"
+                )
+
+                with st.expander(expander_title):
+                    info_column_1, info_column_2 = st.columns(2)
+
+                    with info_column_1:
+                        st.write(
+                            "**Dosya türü:**",
+                            record["file_type"]
+                        )
+
+                    with info_column_2:
+                        st.write(
+                            "**Kayıt numarası:**",
+                            record["id"]
+                        )
+
+                        st.write(
+                            "**Kayıt tarihi:**",
+                            record["created_at"]
+                        )
+
+                    st.markdown("#### Analiz sonucu")
+                    st.markdown(record["analysis_result"])
+
+                    st.divider()
+
+                    confirm_receipt_delete = st.checkbox(
+                        "Bu kaydı silmek istediğimi onaylıyorum.",
+                        key=f"confirm_receipt_delete_{record['id']}"
+                    )
+
+                    if st.button(
+                        "🗑️ Bu fiş/fatura analizini sil",
+                        key=f"delete_receipt_analysis_{record['id']}",
+                        type="secondary",
+                        disabled=not confirm_receipt_delete,
+                        use_container_width=True
+                    ):
+                        try:
+                            deleted = delete_receipt_analysis(
+                                record["id"]
+                            )
+
+                            if deleted:
+                                st.success(
+                                    "Fiş veya fatura analizi "
+                                    "veritabanından silindi."
+                                )
+                                st.rerun()
+
+                            else:
+                                st.warning(
+                                    "Silinecek fiş veya fatura "
+                                    "analizi bulunamadı."
+                                )
+
+                        except Exception as error:
+                            st.error(
+                                "Fiş veya fatura analizi silinirken "
+                                f"hata oluştu: {error}"
+                            )

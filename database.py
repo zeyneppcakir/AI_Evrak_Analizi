@@ -168,3 +168,151 @@ def save_receipt_analysis(
 
     finally:
         connection.close()
+
+
+def get_document_analyses() -> list[dict]:
+    """
+    Kaydedilmiş tüm belge analizlerini getirir.
+
+    En yeni kayıtlar listenin başında yer alır.
+
+    Returns:
+        Belge analizlerini sözlük listesi olarak döndürür.
+    """
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute(
+            """
+            SELECT
+                id,
+                file_name,
+                file_type,
+                analysis_type,
+                analysis_result,
+                created_at
+            FROM document_analyses
+            ORDER BY id DESC
+            """
+        )
+
+        records = cursor.fetchall()
+
+        return [
+            dict(record)
+            for record in records
+        ]
+
+    except sqlite3.Error:
+        raise
+
+    finally:
+        connection.close()
+
+
+def get_receipt_analyses() -> list[dict]:
+    """
+    Kaydedilmiş tüm fiş ve fatura analizlerini getirir.
+
+    En yeni kayıtlar listenin başında yer alır.
+
+    Returns:
+        Fiş ve fatura analizlerini sözlük listesi olarak döndürür.
+    """
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute(
+            """
+            SELECT
+                id,
+                file_name,
+                file_type,
+                analysis_result,
+                created_at
+            FROM receipt_analyses
+            ORDER BY id DESC
+            """
+        )
+
+        records = cursor.fetchall()
+
+        return [
+            dict(record)
+            for record in records
+        ]
+
+    except sqlite3.Error:
+        raise
+
+    finally:
+        connection.close()
+
+
+def delete_document_analysis(record_id: int) -> bool:
+    """
+    Belirtilen kayıt numarasına sahip belge analizini siler.
+
+    Returns:
+        Kayıt silindiyse True, bulunamadıysa False döndürür.
+    """
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute(
+            """
+            DELETE FROM document_analyses
+            WHERE id = ?
+            """,
+            (record_id,)
+        )
+
+        connection.commit()
+
+        return cursor.rowcount > 0
+
+    except sqlite3.Error:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+def delete_receipt_analysis(record_id: int) -> bool:
+    """
+    Belirtilen kayıt numarasına sahip fiş veya fatura
+    analizini siler.
+
+    Returns:
+        Kayıt silindiyse True, bulunamadıysa False döndürür.
+    """
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute(
+            """
+            DELETE FROM receipt_analyses
+            WHERE id = ?
+            """,
+            (record_id,)
+        )
+
+        connection.commit()
+
+        return cursor.rowcount > 0
+
+    except sqlite3.Error:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
